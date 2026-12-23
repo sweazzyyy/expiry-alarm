@@ -1,6 +1,6 @@
 # Будильник сроков (Rust)
 
-Контроль сроков годности с голосовыми напоминаниями. Нативное приложение для Windows 10 и 11: один exe, без Electron и браузера.
+Контроль сроков годности с голосовыми напоминаниями. Приложения для Windows 10 и 11 (один exe) и для Android 8 и новее, логика у них общая.
 
 ## Сборка
 
@@ -12,7 +12,7 @@ cargo test             # проверить логику
 cargo build --release  # target\release\ExpiryAlarm.exe
 ```
 
-На GitHub exe собирается сам: отправьте тег `v2.3.0`, и файл появится в Releases.
+На GitHub exe собирается сам: отправьте тег `v2.4.0`, и файл появится в Releases.
 
 ## Перенос данных из версии на Electron
 
@@ -23,6 +23,16 @@ cargo build --release  # target\release\ExpiryAlarm.exe
 
 «Создать» > «Из фото», или перетащите снимок в окно программы. Текст читает встроенное в Windows распознавание,
 интернет не нужен. Перед созданием программа показывает найденное рядом со снимком, чтобы можно было поправить ошибки.
+
+## Android
+
+Проект лежит в папке `android`. Логика та же, что на компьютере: `android/rust` подключает файлы из `src` и собирает из них
+библиотеку. Интерфейс на Jetpack Compose, фото читает Tesseract прямо на телефоне. APK собирает и проверяет на эмуляторе GitHub
+(`.github/workflows/android.yml`). Данные между телефоном и компьютером сами не синхронизируются: переносите их файлом
+(Экспорт и Импорт) или картинкой со списком.
+
+Чтобы новые версии ставились поверх старых, в секретах репозитория нужны `ANDROID_KEYSTORE` (ключ подписи в base64)
+и `ANDROID_KEYSTORE_PASSWORD`.
 
 ## Картинка со списком
 
@@ -36,7 +46,8 @@ cargo build --release  # target\release\ExpiryAlarm.exe
 |---|---|
 | `src/core.rs` | данные, часы работы, срабатывание, отчёты, тесты |
 | `src/engine.rs` | поток, который раз в секунду проверяет будильники |
-| `src/audio.rs` | синтез сигналов, очередь звука |
+| `src/chime.rs` | синтез сигналов |
+| `src/audio.rs` | очередь звука |
 | `src/store.rs` | сохранение в `%APPDATA%\ExpiryAlarmRust\data.json` |
 | `src/photo.rs` | разбор текста с фото: продукт, место, срок |
 | `src/picture.rs` | картинка со списком и импорт из неё |
@@ -45,3 +56,4 @@ cargo build --release  # target\release\ExpiryAlarm.exe
 
 Шрифты Fira Sans и Fira Sans Condensed распространяются по лицензии SIL OFL (`assets/fonts/OFL.txt`).
 Оформление сделано по методике [unslop](https://github.com/heydamir/unslop) (Damir Sokolovsky, CC BY 4.0).
+Распознаватель [Tesseract](https://github.com/tesseract-ocr/tesseract) и его русская модель распространяются по лицензии Apache 2.0.
