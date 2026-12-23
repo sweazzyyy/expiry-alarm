@@ -1,6 +1,6 @@
 [package]
 name = "expiry-core"
-version = "2.4.0"
+version = "2.4.1"
 edition = "2021"
 description = "Логика «Будильника сроков» для Android: общий код с версией для Windows"
 
