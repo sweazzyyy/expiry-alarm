@@ -5,10 +5,11 @@
 use crate::core::{now_ms, parse_time, DAY};
 use chrono::{Datelike, Duration, Local, Months, NaiveDate, NaiveDateTime, NaiveTime};
 use regex_lite::Regex;
+use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
 /// Строка текста с фото и её место на снимке.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct Line {
     pub text: String,
     pub x: f32,
@@ -25,7 +26,7 @@ pub struct Photo {
     pub lines: Vec<Line>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Draft {
     pub on: bool,
     pub name: String,

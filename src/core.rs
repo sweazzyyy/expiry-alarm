@@ -443,6 +443,53 @@ pub fn plural<'a>(n: i64, one: &'a str, few: &'a str, many: &'a str) -> &'a str 
     }
 }
 
+/// Непустые части через точку.
+pub fn join(parts: &[&str]) -> String {
+    parts.iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ")
+}
+
+pub fn hm(ms: i64) -> String {
+    local(ms).format("%H:%M").to_string()
+}
+pub fn weekday(d: NaiveDate) -> &'static str {
+    ["пн", "вт", "ср", "чт", "пт", "сб", "вс"][d.weekday().num_days_from_monday() as usize]
+}
+pub fn day_title(d: NaiveDate) -> String {
+    match (d - days_from_today(0)).num_days() {
+        0 => "Сегодня".into(),
+        1 => "Завтра".into(),
+        _ => format!("{:02}.{:02}, {}", d.day(), d.month(), weekday(d)),
+    }
+}
+
+/// Место, комментарий и исходный срок, если будильник сдвинут.
+pub fn details(a: &Alarm, now: i64) -> String {
+    let expiry = if a.alarm_at != a.expiry { format!("срок до {}", fmt_dt(a.expiry, now)) } else { String::new() };
+    join(&[&a.location, &a.comment, &expiry])
+}
+
+pub fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+}
+
+/// Подписи в отчёте: сколько списано и что произошло.
+pub fn report_texts(a: &Alarm, class: Class, now: i64) -> (String, String) {
+    let amount = match (class, a.amount.as_str()) {
+        (Class::NotDone, _) => "Списать".to_string(),
+        (_, "") => String::new(),
+        (Class::Early, s) => s.to_string(),
+        (_, s) => format!("Списано: {}", s.to_lowercase()),
+    };
+    let note = match (class, a.resolved_at) {
+        (Class::Late, Some(t)) => format!("Списано в {}, позже на {}", hm(t), fmt_span(t - a.alarm_at)),
+        (Class::OnTime, Some(t)) => format!("Списано вовремя, в {}", hm(t)),
+        (Class::Early, Some(t)) => format!("Закончилось раньше, {}", fmt_dt(t, now)),
+        _ => "Не списано".into(),
+    };
+    (amount, note)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Expired,

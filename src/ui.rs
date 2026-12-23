@@ -705,18 +705,7 @@ impl App {
         let mut open = None;
         for (a, class) in &list {
             let active = *class == Class::NotDone;
-            let amount = match (class, a.amount.as_str()) {
-                (Class::NotDone, _) => "Списать".to_string(),
-                (_, "") => String::new(),
-                (Class::Early, s) => s.to_string(),
-                (_, s) => format!("Списано: {}", s.to_lowercase()),
-            };
-            let note = match (class, a.resolved_at) {
-                (Class::Late, Some(t)) => format!("Списано в {}, позже на {}", hm(t), fmt_span(t - a.alarm_at)),
-                (Class::OnTime, Some(t)) => format!("Списано вовремя, в {}", hm(t)),
-                (Class::Early, Some(t)) => format!("Закончилось раньше, {}", fmt_dt(t, now)),
-                _ => "Не списано".into(),
-            };
+            let (amount, note) = report_texts(a, *class, now);
             let look = if active { Look::Expired } else { Look::Plain };
             let color = if active { INK } else { TEXT };
             if row(ui, a, look, &amount, color, Some((note, class_color(*class))), active) {
@@ -1260,9 +1249,6 @@ fn field<'a>(text: &'a mut String, hint: &str) -> TextEdit<'a> {
         .vertical_align(Align::Center)
         .desired_width(f32::INFINITY)
 }
-fn join(parts: &[&str]) -> String {
-    parts.iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ")
-}
 fn empty(ui: &mut Ui, text: &str) {
     ui.vertical_centered(|ui| {
         ui.add_space(40.0);
@@ -1297,19 +1283,6 @@ fn choice(label: &str, on: bool, size: f32) -> Button<'_> {
 fn group(ui: &mut Ui, title: &str) {
     ui.add_space(12.0);
     ui.label(RichText::new(title).color(SECOND).size(14.0));
-}
-fn hm(ms: i64) -> String {
-    local(ms).format("%H:%M").to_string()
-}
-fn weekday(d: NaiveDate) -> &'static str {
-    ["пн", "вт", "ср", "чт", "пт", "сб", "вс"][d.weekday().num_days_from_monday() as usize]
-}
-fn day_title(d: NaiveDate) -> String {
-    match (d - days_from_today(0)).num_days() {
-        0 => "Сегодня".into(),
-        1 => "Завтра".into(),
-        _ => format!("{:02}.{:02}, {}", d.day(), d.month(), weekday(d)),
-    }
 }
 fn dialog_frame() -> Frame {
     Frame::new().fill(PANEL).stroke(Stroke::new(1.0_f32, LINE)).corner_radius(16).inner_margin(24)
@@ -1477,11 +1450,6 @@ fn line(ui: &Ui, text: &str, font: FontId, color: Color32, left: f32, y: f32, wi
     size.x
 }
 
-fn details(a: &Alarm) -> String {
-    let expiry = if a.alarm_at != a.expiry { format!("срок до {}", fmt_dt(a.expiry, now_ms())) } else { String::new() };
-    join(&[&a.location, &a.comment, &expiry])
-}
-
 /// Просроченный продукт крупной наклейкой.
 fn big_label(ui: &mut Ui, a: &Alarm, now: i64) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 112.0), Sense::click());
@@ -1508,7 +1476,7 @@ fn big_label(ui: &mut Ui, a: &Alarm, now: i64) -> bool {
     let clicked = ui.new_child(egui::UiBuilder::new().max_rect(button)).add_sized(size, primary("Списать")).clicked();
     let left = cut + 24.0;
     let room = button.left() - left - 24.0;
-    let meta = details(a);
+    let meta = details(a, now_ms());
     let (y1, y2, y3) = if meta.is_empty() { (42.0, 0.0, 74.0) } else { (32.0, 58.0, 84.0) };
     line(ui, &a.name, bold_id(22.0), INK, left, rect.top() + y1, room);
     if !meta.is_empty() {
@@ -1516,11 +1484,6 @@ fn big_label(ui: &mut Ui, a: &Alarm, now: i64) -> bool {
     }
     line(ui, &capital(&fmt_left(a.alarm_at - now)), bold_id(15.0), INK_RED, left, rect.top() + y3, room);
     clicked || resp.clicked()
-}
-
-fn capital(s: &str) -> String {
-    let mut c = s.chars();
-    c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
 }
 
 /// Обычная строка: наклейка со временем, продукт и пояснение справа.
@@ -1583,7 +1546,7 @@ fn row(
     let left = tag.right() + 20.0;
     let room = (if right.is_empty() { rect.right() - 20.0 } else { r.left() - 20.0 }) - left;
     let (main, second) = if paper { (INK, INK2) } else { (TEXT, SECOND) };
-    let meta = details(a);
+    let meta = details(a, now_ms());
     let two = !meta.is_empty() || note.is_some();
     line(ui, &a.name, bold_id(16.0), main, left, rect.top() + if two { 22.0 } else { 32.0 }, room);
     let small = FontId::proportional(14.0);
