@@ -3,6 +3,8 @@ package ru.pizzeria.expiry
 import android.app.NotificationManager
 import android.content.Intent
 import android.graphics.Bitmap
+import android.media.AudioAttributes
+import android.media.AudioManager
 import android.net.Uri
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -66,16 +68,21 @@ class AppTest {
         tap("Списать")
         shot("2-writeoff")
         tap("1 кг")
-        device.findObjects(By.text("Списать")).last().click()
+        // Такая же кнопка есть в уведомлении сверху, нужна нижняя, из окна.
+        device.findObjects(By.text("Списать")).maxBy { it.visibleCenter.y }.click()
         Thread.sleep(1000)
         assertEquals(0, Core.ask("view").getInt("expiredTotal"))
         tap("Отчёты")
         shot("3-reports")
         tap("Настройки")
         shot("4-settings")
+        device.swipe(500, 1900, 500, 500, 20)
+        shot("4-settings-b")
         tap("Будильники")
         tap("Создать")
         shot("5-create")
+        device.pressBack()
+        assertTrue(device.wait(Until.hasObject(By.text("Тесто")), 5_000))
     }
 
     @Test
@@ -97,13 +104,30 @@ class AppTest {
         Core.ask("add", "name" to "Ветчина", "location" to "Склад", "at" to now + 20_000)
         Alarms.refresh(c)
         device.pressHome()
+        // Экран погас, система в глубоком сне: обычные таймеры в нём не срабатывают.
+        device.sleep()
+        device.executeShellCommand("dumpsys battery unplug")
+        val doze = device.executeShellCommand("dumpsys deviceidle force-idle")
+        assertTrue(doze, doze.contains("idle", true))
         val manager = c.getSystemService(NotificationManager::class.java)
         fun expired() = manager.activeNotifications.find { it.id == RingService.EXPIRED_ID }
         val end = now + 60_000
         while (expired() == null && now < end) Thread.sleep(500)
         assertEquals("Истёк срок: Ветчина", expired()?.notification?.extras?.getString("android.title"))
+        val audio = c.getSystemService(AudioManager::class.java)
+        fun ringing() = audio.activePlaybackConfigurations.any { it.audioAttributes.usage == AudioAttributes.USAGE_ALARM }
+        val soon = now + 8_000
+        while (!ringing() && now < soon) Thread.sleep(100)
+        assertTrue("звук не играет", ringing())
+        device.executeShellCommand("dumpsys deviceidle unforce")
+        device.executeShellCommand("dumpsys battery reset")
+        device.wakeUp()
+        shot("7-lockscreen")
+        device.executeShellCommand("wm dismiss-keyguard")
+        Thread.sleep(1000)
         device.openNotification()
-        shot("7-notification")
+        Thread.sleep(2000)
+        shot("8-notification")
         device.pressHome()
         val id = Core.ask("view").list("expired")[0].getString("id")
         Core.ask("write_off", "id" to id, "early" to false, "amount" to "Всё")
