@@ -149,21 +149,14 @@ private fun Page(content: @Composable ColumnScope.() -> Unit) =
 @Composable
 private fun ListScreen(ui: Ui, view: JSONObject, query: String, search: (String) -> Unit, settings: () -> Unit) {
     var open by remember { mutableStateOf<JSONObject?>(null) }
+    var sharing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val muted = App.mutedUntil(ui.context) - System.currentTimeMillis()
     val expired = view.list("expired")
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             Title("Будильники") {
-                IconButton({
-                    scope.launch {
-                        val f = File(ui.context.cacheDir, "shared/sroki.png").apply { parentFile?.mkdirs() }
-                        try {
-                            withContext(Dispatchers.IO) { Core.ask("picture", "path" to f.path) }
-                            share(ui.context, f)
-                        } catch (e: CoreError) { ui.toast("Не удалось сделать картинку") }
-                    }
-                }, enabled = view.getInt("active") > 0) { Icon1(R.drawable.ic_share_2, "Поделиться списком в виде картинки", if (view.getInt("active") > 0) P.text else P.edge) }
+                IconButton({ sharing = true }, enabled = view.getInt("active") > 0) { Icon1(R.drawable.ic_share_2, "Поделиться", if (view.getInt("active") > 0) P.text else P.edge) }
             }
         }
         item { Warnings(ui, view, settings) }
@@ -185,6 +178,28 @@ private fun ListScreen(ui: Ui, view: JSONObject, query: String, search: (String)
         }
     }
     open?.let { WriteOff(ui, it) { open = null } }
+    if (sharing) ShareDialog({ sharing = false }) { asFile ->
+        sharing = false
+        scope.launch {
+            val f = File(ui.context.cacheDir, "shared/sroki-${date(System.currentTimeMillis(), "yyyy-MM-dd-HHmm")}.png").apply { parentFile?.mkdirs() }
+            try {
+                withContext(Dispatchers.IO) { Core.ask("picture", "path" to f.path) }
+                share(ui.context, f, asFile)
+            } catch (e: CoreError) { ui.toast("Не удалось сделать картинку") }
+        }
+    }
+}
+
+@Composable
+private fun ShareDialog(close: () -> Unit, pick: (Boolean) -> Unit) = Dialog(close) {
+    Column(Modifier.clip(RoundedCornerShape(18.dp)).background(P.panel).border(1.dp, P.line, RoundedCornerShape(18.dp)).padding(20.dp), Arrangement.spacedBy(8.dp)) {
+        T("Поделиться списком", size = 21.sp, bold = true)
+        Primary("Файлом", Modifier.fillMaxWidth().padding(top = 8.dp)) { pick(true) }
+        T("Будильники можно загрузить на компьютере или другом телефоне", size = 14.sp, color = P.second)
+        Secondary("Картинкой", Modifier.fillMaxWidth().padding(top = 8.dp)) { pick(false) }
+        T("Только посмотреть: мессенджер сожмёт фото, и загрузить из него будильники не получится", size = 14.sp, color = P.second)
+        Quiet("Отмена", Modifier.align(Alignment.End), onClick = close)
+    }
 }
 
 /** Что мешает будильникам прозвучать. */
@@ -292,9 +307,10 @@ private fun WriteOff(ui: Ui, a: JSONObject, close: () -> Unit) {
     }
 }
 
-private fun share(c: Context, f: File) {
+/** Тип image мессенджеры отправляют как фото и сжимают, теряя данные. Файл с общим типом уходит без изменений. */
+private fun share(c: Context, f: File, asFile: Boolean) {
     val uri = FileProvider.getUriForFile(c, "${c.packageName}.files", f)
-    val i = Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    val i = Intent(Intent.ACTION_SEND).setType(if (asFile) "application/octet-stream" else "image/png").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     i.clipData = android.content.ClipData.newRawUri(null, uri)
     c.startActivity(Intent.createChooser(i, "Список сроков"))
 }
