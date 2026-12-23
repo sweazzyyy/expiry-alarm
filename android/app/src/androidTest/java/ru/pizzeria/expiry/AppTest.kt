@@ -1,0 +1,114 @@
+package ru.pizzeria.expiry
+
+import android.app.NotificationManager
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import java.io.File
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class AppTest {
+    private val tools = InstrumentationRegistry.getInstrumentation()
+    private val c = tools.targetContext
+    private val device = UiDevice.getInstance(tools)
+    private val now get() = System.currentTimeMillis()
+
+    private fun shot(name: String) {
+        Thread.sleep(1200)
+        val b = tools.uiAutomation.takeScreenshot() ?: return
+        val f = File(c.filesDir, "shots/$name.jpg").apply { parentFile?.mkdirs() }
+        f.outputStream().use { Bitmap.createScaledBitmap(b, 400, 400 * b.height / b.width, true).compress(Bitmap.CompressFormat.JPEG, 72, it) }
+    }
+    private fun launch(i: Intent = Intent(c, MainActivity::class.java)) {
+        c.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        device.wait(Until.hasObject(By.pkg(c.packageName).depth(0)), 20_000)
+        Thread.sleep(1500)
+    }
+    private fun tap(text: String) {
+        val o = device.wait(Until.findObject(By.text(text)), 10_000)
+        assertNotNull("нет кнопки «$text»", o)
+        o.click()
+        Thread.sleep(700)
+    }
+    private fun labels(): Uri {
+        val f = File(c.cacheDir, "shared/labels.png").apply { parentFile?.mkdirs() }
+        tools.context.assets.open("labels.png").use { a -> f.outputStream().use { a.copyTo(it) } }
+        return androidx.core.content.FileProvider.getUriForFile(c, "${c.packageName}.files", f)
+    }
+
+    @Before
+    fun clean() {
+        if (android.os.Build.VERSION.SDK_INT >= 33) device.executeShellCommand("pm grant ${c.packageName} android.permission.POST_NOTIFICATIONS")
+        Core.ask("reset")
+        App.mute(c, 0)
+        Alarms.refresh(c)
+    }
+
+    @Test
+    fun screens() {
+        Core.ask("add", "name" to "Сыр моцарелла", "location" to "Холодильник 1", "comment" to "открытая упаковка", "at" to now - 3 * 60_000)
+        Core.ask("add", "name" to "Тесто", "location" to "Пекарский стол", "at" to now + 12 * 60_000)
+        Core.ask("add", "name" to "Соус томатный с длинным названием для проверки переноса", "location" to "Саладетта", "at" to now + 30 * 3_600_000)
+        launch()
+        shot("1-list")
+        tap("Списать")
+        shot("2-writeoff")
+        tap("1 кг")
+        device.findObjects(By.text("Списать")).last().click()
+        Thread.sleep(1000)
+        assertEquals(0, Core.ask("view").getInt("expiredTotal"))
+        tap("Отчёты")
+        shot("3-reports")
+        tap("Настройки")
+        shot("4-settings")
+        tap("Будильники")
+        tap("Создать")
+        shot("5-create")
+    }
+
+    @Test
+    fun photo() {
+        val r = runBlocking { Ocr.read(c, labels()) }!!
+        val d = Core.ask("photo", "lines" to r.lines).list("drafts")
+        assertEquals(r.text, 2, d.size)
+        assertEquals("Сыр моцарелла|25.12.2026 02:19|Холодильник 1", d[0].run { "${getString("name")}|${getString("date")} ${getString("time")}|${getString("location")}" })
+        assertEquals("Соус грибной|24.12.2026 20:19|Саладетта", d[1].run { "${getString("name")}|${getString("date")} ${getString("time")}|${getString("location")}" })
+        launch(Intent(c, MainActivity::class.java).setAction(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, labels()))
+        assertTrue(device.wait(Until.hasObject(By.textStartsWith("Сверьте с фото")), 60_000))
+        shot("6-photo")
+    }
+
+    /** Программа свёрнута, срок наступает: должны появиться уведомление и звонок. */
+    @Test
+    fun alarmRingsInBackground() {
+        launch()
+        Core.ask("add", "name" to "Ветчина", "location" to "Склад", "at" to now + 20_000)
+        Alarms.refresh(c)
+        device.pressHome()
+        val manager = c.getSystemService(NotificationManager::class.java)
+        fun expired() = manager.activeNotifications.find { it.id == RingService.EXPIRED_ID }
+        val end = now + 60_000
+        while (expired() == null && now < end) Thread.sleep(500)
+        assertEquals("Истёк срок: Ветчина", expired()?.notification?.extras?.getString("android.title"))
+        device.openNotification()
+        shot("7-notification")
+        device.pressHome()
+        val id = Core.ask("view").list("expired")[0].getString("id")
+        Core.ask("write_off", "id" to id, "early" to false, "amount" to "Всё")
+        tools.runOnMainSync { Alarms.refresh(c) }
+        Thread.sleep(3000)
+        assertEquals("уведомление должно исчезнуть после списания", null, expired())
+    }
+}

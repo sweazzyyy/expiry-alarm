@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">Будильник сроков</string>
+    <color name="accent">#C44F00</color>
+    <color name="bg">#141415</color>
+    <style name="App" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:colorAccent">#F3EEE3</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>
