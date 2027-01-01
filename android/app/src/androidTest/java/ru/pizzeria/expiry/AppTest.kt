@@ -47,7 +47,10 @@ class AppTest {
                 return
             }
         }
-        throw AssertionError("программа не открылась")
+        shot("0-not-opened")
+        val focus = device.executeShellCommand("dumpsys window").lines().filter { "mCurrentFocus" in it || "mFocusedApp" in it }
+        val main = android.os.Looper.getMainLooper().thread.stackTrace.take(25).joinToString("\n  ")
+        throw AssertionError("программа не открылась, на экране: $focus\nокна: ${tools.uiAutomation.windows.map { it.title }}\nглавный поток:\n  $main")
     }
     private fun tap(text: String) {
         val o = device.wait(Until.findObject(By.text(text)), 10_000)
