@@ -37,10 +37,17 @@ class AppTest {
         val f = File(c.filesDir, "shots/$name.jpg").apply { parentFile?.mkdirs() }
         f.outputStream().use { Bitmap.createScaledBitmap(b, 400, 400 * b.height / b.width, true).compress(Bitmap.CompressFormat.JPEG, 72, it) }
     }
-    private fun launch(i: Intent = Intent(c, MainActivity::class.java)) {
-        c.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
-        device.wait(Until.hasObject(By.pkg(c.packageName).depth(0)), 20_000)
-        Thread.sleep(1500)
+    /** Сразу после кнопки «Домой» система не даёт программе открывать окна, поэтому запускаем из оболочки или повторяем. */
+    private fun launch(i: Intent? = null) {
+        repeat(4) {
+            if (i == null) device.executeShellCommand("am start -W -f 0x10008000 -n ${c.packageName}/.MainActivity")
+            else c.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+            if (device.wait(Until.hasObject(By.pkg(c.packageName).depth(0)), 6_000)) {
+                Thread.sleep(1500)
+                return
+            }
+        }
+        throw AssertionError("программа не открылась")
     }
     private fun tap(text: String) {
         val o = device.wait(Until.findObject(By.text(text)), 10_000)
