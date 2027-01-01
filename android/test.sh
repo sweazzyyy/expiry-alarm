@@ -4,6 +4,9 @@ cd "$(dirname "$0")"
 P=ru.pizzeria.expiry
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+# Зависшая программа самого эмулятора показывает окно об ошибке поверх экрана и закрывает нашу.
+adb shell settings put global hide_error_dialogs 1
+adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS > /dev/null
 adb logcat -c
 (cd rust && cargo test --locked --lib host_for_emulator -- --ignored --nocapture > ../host.txt 2>&1) &
 for i in $(seq 90); do (exec 3<>/dev/tcp/127.0.0.1/47315) 2>/dev/null && break; sleep 1; done
