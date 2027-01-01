@@ -16,6 +16,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
@@ -56,6 +57,9 @@ class RingService : Service() {
     private suspend fun loop() {
         var last = 0L
         var kept = false
+        Sync.beforeRinging(this)
+        // Если продукт спишут на другом устройстве, звонок здесь тоже должен смолкнуть.
+        val watch = scope.launch { while (true) { delay(3_000); Sync.run(this@RingService) } }
         while (true) {
             val t = Core.ask("tick")
             Alarms.schedule(this)
@@ -95,6 +99,7 @@ class RingService : Service() {
             }
             withTimeoutOrNull((last + repeat - System.currentTimeMillis()).coerceAtLeast(500)) { wake.receive() }
         }
+        watch.cancel()
         ServiceCompat.stopForeground(this, if (kept) ServiceCompat.STOP_FOREGROUND_DETACH else ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

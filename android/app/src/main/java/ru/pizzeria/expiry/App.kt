@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.update
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
-        Core.ask("init", "dir" to filesDir.path)
+        Core.ask("init", "dir" to filesDir.path, "private" to noBackupFilesDir.path)
         val manager = getSystemService(NotificationManager::class.java)
         // Звук играет сама программа: ей нужны сигнал, голос и повтор.
         for ((id, name) in listOf(EXPIRED to "Срок истёк", SOON to "Скоро истекает")) {
@@ -21,6 +21,7 @@ class App : Application() {
             })
         }
         Alarms.schedule(this)
+        Sync.background(this)
     }
 
     companion object {

@@ -13,6 +13,9 @@ mod photo;
 #[path = "../../../src/picture.rs"]
 mod picture;
 mod speech;
+#[allow(dead_code)]
+#[path = "../../../src/sync.rs"]
+mod sync;
 
 mod ui {
     /// Шрифты для картинки со списком.
@@ -28,12 +31,112 @@ use serde_json::{json, Value};
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Mutex, MutexGuard},
 };
 
 struct State {
     dir: PathBuf,
     data: Data,
+}
+
+/// Связь с главным компьютером. Хранится отдельно от данных: ключ не должен попасть в экспорт и резервную копию.
+#[derive(Default)]
+struct Wire {
+    file: PathBuf,
+    link: Option<sync::Link>,
+    /// Последний удачный обмен и текущая ошибка.
+    seen: i64,
+    error: Option<String>,
+}
+
+static WIRE: Mutex<Option<Wire>> = Mutex::new(None);
+/// Обмены идут по одному. Список на время обмена не блокируется.
+static BUSY: Mutex<()> = Mutex::new(());
+
+fn lock<T>(m: &'static Mutex<T>) -> MutexGuard<'static, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Wire {
+    fn open(dir: &Path) -> Self {
+        let file = dir.join("sync.json");
+        let link = fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok());
+        Self { file, link, seen: 0, error: None }
+    }
+    fn set(&mut self, link: Option<sync::Link>) {
+        match &link {
+            Some(l) => drop(serde_json::to_vec(l).map(|t| fs::write(&self.file, t))),
+            None => drop(fs::remove_file(&self.file)),
+        }
+        self.link = link;
+    }
+}
+
+fn sync_status(now: i64) -> Value {
+    let guard = lock(&WIRE);
+    let Some(w) = guard.as_ref().filter(|w| w.link.is_some()) else { return json!({ "on": false }) };
+    json!({
+        "on": true,
+        "error": w.error,
+        "seen": if w.seen > 0 { json!(fmt_dt(w.seen, now)) } else { Value::Null },
+        // Короткие обрывы не показываем.
+        "lost": w.error.is_some() && now - w.seen > MIN,
+    })
+}
+
+/// Один обмен с главным компьютером. `code` передают при первом подключении.
+fn sync_run(v: &Value) -> Res {
+    let _one = lock(&BUSY);
+    let code = text(v, "code");
+    let joining = !code.is_empty();
+    let mut link = if joining {
+        sync::Link::parse(code).ok_or("Это не код подключения. Он показан на компьютере: Настройки > Общий список")?
+    } else {
+        match lock(&WIRE).as_ref().and_then(|w| w.link.clone()) {
+            Some(l) => l,
+            None => return Ok(json!({ "changed": false })),
+        }
+    };
+    let before = link.clone();
+    let mine = {
+        let mut guard = lock(&STATE);
+        let d = &mut guard.as_mut().ok_or("данные не загружены")?.data;
+        if joining {
+            d.joining()
+        } else {
+            d.snapshot()
+        }
+    };
+    let result = sync::exchange(&mut link, text(v, "device"), &mine);
+
+    let mut guard = lock(&WIRE);
+    let w = guard.as_mut().ok_or("данные не загружены")?;
+    // Пока шёл обмен, связь могли отключить: тогда полученное не принимаем.
+    if !joining && w.link.as_ref().is_none_or(|l| l.key != before.key) {
+        return Ok(json!({ "changed": false }));
+    }
+    let now = now_ms();
+    let other = match result {
+        Ok(d) => d,
+        Err(e) => {
+            if !joining {
+                w.error = Some(e.text().into());
+            }
+            return Err(e.text().into());
+        }
+    };
+    (w.seen, w.error) = (now, None);
+    if joining || link != before {
+        w.set(Some(link));
+    }
+    drop(guard);
+    let mut guard = lock(&STATE);
+    let s = guard.as_mut().ok_or("данные не загружены")?;
+    let changed = s.data.absorb(other, true, now);
+    if changed {
+        s.save()?;
+    }
+    Ok(json!({ "changed": changed }))
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -117,6 +220,7 @@ fn view(d: &Data, query: &str, now: i64) -> Value {
         "expiredTotal": d.alarms.iter().filter(|a| a.is_expired(now)).count(),
         "active": d.alarms.iter().filter(|a| a.is_active()).count(),
         "days": days,
+        "sync": sync_status(now),
         "settings": d.settings,
         "items": d.items,
         "locations": d.locations,
@@ -278,7 +382,7 @@ fn run(s: &mut State, op: &str, v: &Value) -> Res {
         }
         "delete" => {
             let id = text(v, "id").to_string();
-            d.alarms.retain(|a| a.id != id);
+            d.delete(&id, now);
             Value::Null
         }
         "settings" => {
@@ -290,19 +394,22 @@ fn run(s: &mut State, op: &str, v: &Value) -> Res {
             if parse_time(&new.open).is_none() || parse_time(&new.close).is_none() {
                 return Err("Часы работы введите в виде ЧЧ:ММ".into());
             }
+            let rules = sync::Rules::of(&d.settings);
             d.settings = new;
             d.settings.advance_min = d.settings.advance_min.clamp(0, 1440);
             d.settings.repeat_sec = d.settings.repeat_sec.clamp(10, 3600);
+            if sync::Rules::of(&d.settings) != rules {
+                d.rules_changed(now);
+            }
             d.reschedule();
             Value::Null
         }
         "list_add" | "list_remove" => {
-            let list = if text(v, "list") == "items" { &mut d.items } else { &mut d.locations };
-            let value = text(v, "value");
-            if op == "list_add" {
-                push_unique(list, value)
+            let (value, on) = (text(v, "value"), op == "list_add");
+            if text(v, "list") == "items" {
+                d.set_item(value, on, now)
             } else {
-                list.retain(|x| x != value)
+                d.set_location(value, on, now)
             }
             Value::Null
         }
@@ -325,6 +432,10 @@ fn run(s: &mut State, op: &str, v: &Value) -> Res {
             }
         }
         "reset" => {
+            // Иначе данные сразу вернулись бы с компьютера.
+            if let Some(w) = lock(&WIRE).as_mut() {
+                w.set(None);
+            }
             *d = Data::default();
             Value::Null
         }
@@ -337,11 +448,22 @@ fn run(s: &mut State, op: &str, v: &Value) -> Res {
 pub fn call(input: &str) -> String {
     let work = || -> Res {
         let v: Value = serde_json::from_str(input).map_err(|e| e.to_string())?;
-        let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
         let op = text(&v, "op");
+        if op == "sync" {
+            return sync_run(&v);
+        }
+        if op == "sync_off" {
+            if let Some(w) = lock(&WIRE).as_mut() {
+                w.set(None);
+            }
+            return Ok(Value::Null);
+        }
+        let mut guard = lock(&STATE);
         if op == "init" {
             if guard.is_none() {
                 *guard = Some(State::open(PathBuf::from(text(&v, "dir"))));
+                let private = if text(&v, "private").is_empty() { text(&v, "dir") } else { text(&v, "private") };
+                *lock(&WIRE) = Some(Wire::open(Path::new(private)));
             }
             return Ok(Value::Null);
         }
@@ -369,6 +491,38 @@ pub extern "system" fn Java_ru_pizzeria_expiry_Core_call<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{sync::Arc, time::Duration};
+
+    /// Главный компьютер для проверки на эмуляторе, запускает его `android/test.sh`.
+    /// Всё, что названо со слова «Звонок», через 8 секунд списывает, как это сделал бы человек у компьютера.
+    #[test]
+    #[ignore]
+    fn host_for_emulator() {
+        let link = sync::Link::parse(&format!("EXPIRY1|ci|{}|47315|", "07".repeat(32))).unwrap();
+        let data = Arc::new(Mutex::new(Data::default()));
+        data.lock().unwrap().add("Бекон", "Склад", "с компьютера", now_ms() + 5 * HOUR, now_ms());
+        let d = data.clone();
+        let _host = sync::serve(
+            link,
+            Arc::new(move |name, s| {
+                let mut d = d.lock().unwrap();
+                if d.absorb(s, false, now_ms()) {
+                    println!("{name}: {:?}", d.alarms.iter().map(|a| (&a.name, a.is_active())).collect::<Vec<_>>());
+                }
+                d.snapshot()
+            }),
+        )
+        .unwrap();
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            let (mut d, now) = (data.lock().unwrap(), now_ms());
+            let old = |a: &&Alarm| a.is_active() && a.name.starts_with("Звонок") && now - a.created_at > 8000;
+            if let Some(id) = d.alarms.iter().find(old).map(|a| a.id.clone()) {
+                d.write_off(&id, Resolution::Expired, "1 кг".into(), now);
+                println!("списано на компьютере");
+            }
+        }
+    }
 
     fn ok(v: Value) -> Value {
         let r: Value = serde_json::from_str(&call(&v.to_string())).unwrap();
@@ -413,6 +567,38 @@ mod tests {
         assert_eq!(ok(json!({ "op": "import", "path": file }))["ask"], 2);
         ok(json!({ "op": "import", "path": file, "replace": true }));
         assert_eq!(ok(json!({ "op": "view" }))["active"], 1);
+
+        // Общий список с компьютером.
+        let pc = Arc::new(Mutex::new(Data::default()));
+        pc.lock().unwrap().add("Бекон", "", "", now + HOUR, now);
+        let link = sync::Link { port: 47398, hosts: vec!["127.0.0.1".into()], ..sync::Link::generate() };
+        let d = pc.clone();
+        let host = sync::serve(
+            link.clone(),
+            Arc::new(move |_, s| {
+                let mut d = d.lock().unwrap();
+                d.absorb(s, false, now_ms());
+                d.snapshot()
+            }),
+        )
+        .unwrap();
+        assert!(call(r#"{"op":"sync","code":"привет"}"#).contains("не код"));
+        assert_eq!(ok(json!({ "op": "sync" }))["changed"], false, "без подключения ничего не делает");
+        assert_eq!(ok(json!({ "op": "sync", "code": link.code(), "device": "Телефон" }))["changed"], true);
+        let v = ok(json!({ "op": "view" }));
+        assert_eq!(
+            (v["active"].as_i64(), v["sync"]["on"].as_bool(), v["sync"]["lost"].as_bool()),
+            (Some(2), Some(true), Some(false))
+        );
+        assert_eq!(pc.lock().unwrap().active().len(), 2);
+        assert!(!fs::read_to_string(dir.join("data.json")).unwrap().contains(&link.key), "ключ не попадает в данные");
+        drop(host);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(call(r#"{"op":"sync"}"#).contains("не отвечает"));
+        ok(json!({ "op": "sync_off" }));
+        assert_eq!(ok(json!({ "op": "view" }))["sync"]["on"], false);
+        assert!(!dir.join("sync.json").exists());
+
         assert!(call(r#"{"op":"zzz"}"#).contains("error") && call("мусор").contains("error"));
         fs::remove_dir_all(dir).unwrap();
     }

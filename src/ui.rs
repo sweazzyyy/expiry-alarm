@@ -4,10 +4,11 @@ use crate::{
     audio::{Job, SOUNDS},
     core::*,
     engine::{self, Shared},
+    net,
     photo::{self, Draft, Known, Photo},
     picture,
     platform::{self, Filter, OcrError, Voice},
-    store,
+    store, sync,
 };
 use chrono::{Datelike, Duration, Local, NaiveDate};
 use eframe::egui::{
@@ -131,6 +132,8 @@ pub struct App {
     write_off: Option<WriteOff>,
     confirm: Option<Confirm>,
     rules: Rules,
+    /// Версия правил в форме: они могут прийти с другого устройства.
+    rules_at: i64,
     new_item: String,
     new_location: String,
     voices: Vec<Voice>,
@@ -139,6 +142,10 @@ pub struct App {
     toast: Option<(String, Instant)>,
     actions: Vec<Action>,
     photo: PhotoState,
+    join_code: String,
+    join_error: Option<String>,
+    joining: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+    addresses: Option<(Instant, Vec<String>)>,
     start_hidden: bool,
     frames: u32,
 }
@@ -146,7 +153,10 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, shared: Arc<Shared>, start_hidden: bool) -> Self {
         setup_style(&cc.egui_ctx);
-        let rules = Rules::new(&shared.lock().settings);
+        let (rules, rules_at) = {
+            let d = shared.lock();
+            (Rules::new(&d.settings), d.rules_at)
+        };
         let mut app = Self {
             shared,
             view: View::List,
@@ -165,6 +175,7 @@ impl App {
             write_off: None,
             confirm: None,
             rules,
+            rules_at,
             new_item: String::new(),
             new_location: String::new(),
             voices: vec![],
@@ -173,6 +184,10 @@ impl App {
             toast: None,
             actions: vec![],
             photo: PhotoState::default(),
+            join_code: String::new(),
+            join_error: None,
+            joining: None,
+            addresses: None,
             start_hidden,
             frames: 0,
         };
@@ -236,6 +251,9 @@ impl eframe::App for App {
         let d = &mut *data;
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, Key::N)) && self.write_off.is_none() {
             self.go(View::Create, d);
+        }
+        if self.rules_at != d.rules_at {
+            (self.rules, self.rules_at) = (Rules::new(&d.settings), d.rules_at);
         }
         self.receive_photos(ctx, d);
         self.header(ctx, d);
@@ -724,6 +742,8 @@ impl App {
         ui.add_space(8.0);
         let mut changed = false;
 
+        section(ui, "Общий список", |ui| self.sync_panel(ui));
+
         section(ui, "Уведомления", |ui| {
             changed |= check(ui, &mut d.settings.notify, "Системные уведомления").changed();
             changed |= check(ui, &mut d.settings.show_window, "Показывать окно, когда срок истёк").changed();
@@ -881,6 +901,7 @@ impl App {
                     s.advance_min = r.advance;
                     s.repeat_sec = r.repeat;
                     self.rules = Rules::new(s);
+                    d.rules_changed(now_ms());
                     d.reschedule();
                     changed = true;
                     self.toast("Правила сохранены");
@@ -889,10 +910,16 @@ impl App {
         });
 
         section(ui, "Сырьё и продукты", |ui| {
-            changed |= edit_list(ui, &mut d.items, &mut self.new_item, "Добавить продукт")
+            if let Some((n, on)) = edit_list(ui, &d.items, &mut self.new_item, "Добавить продукт") {
+                d.set_item(&n, on, now_ms());
+                changed = true;
+            }
         });
         section(ui, "Места хранения", |ui| {
-            changed |= edit_list(ui, &mut d.locations, &mut self.new_location, "Добавить место")
+            if let Some((n, on)) = edit_list(ui, &d.locations, &mut self.new_location, "Добавить место") {
+                d.set_location(&n, on, now_ms());
+                changed = true;
+            }
         });
 
         section(ui, "Данные", |ui| {
@@ -922,6 +949,124 @@ impl App {
     }
 
     // ---------- окна ----------
+
+    /// Синхронизация с телефонами и другими компьютерами.
+    fn sync_panel(&mut self, ui: &mut Ui) {
+        if let Some(result) = self.joining.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.joining = None;
+            match result {
+                Ok(()) => {
+                    self.join_code.clear();
+                    self.join_error = None;
+                }
+                Err(e) => self.join_error = Some(e),
+            }
+        }
+        enum Do {
+            Main,
+            Join,
+            Off,
+        }
+        let mut action = None;
+        let now = now_ms();
+        let shared = self.shared.clone();
+        let state = shared.net.state();
+        let ago = |t: i64| {
+            if now - t < 15_000 {
+                "на связи".to_string()
+            } else {
+                format!("был на связи {} назад", fmt_span(now - t))
+            }
+        };
+        match &*state {
+            net::State::Off | net::State::Broken(_) => {
+                ui.label(muted("Будильники, отчёты и правила станут общими для компьютеров и телефонов в одной сети Wi-Fi. Интернет не нужен"));
+                if let net::State::Broken(e) = &*state {
+                    ui.label(RichText::new(e).color(SOON));
+                }
+                if ui.button("Сделать этот компьютер главным").clicked() {
+                    action = Some(Do::Main);
+                }
+                caption(ui, "Или подключиться к другому компьютеру");
+                ui.horizontal(|ui| {
+                    ui.add(field(&mut self.join_code, "Код с главного компьютера").desired_width(360.0));
+                    let busy = self.joining.is_some();
+                    let ready = !busy && !self.join_code.trim().is_empty();
+                    if ui.add_enabled(ready, Button::new(if busy { "Подключаемся" } else { "Подключиться" })).clicked()
+                    {
+                        action = Some(Do::Join);
+                    }
+                });
+                if let Some(e) = &self.join_error {
+                    ui.label(RichText::new(e).color(SOON).size(14.0));
+                }
+            }
+            net::State::Main { link, devices, .. } => {
+                // Адреса спрашиваем у системы не чаще раза в несколько секунд.
+                if self.addresses.as_ref().is_none_or(|(t, _)| t.elapsed().as_secs() > 5) {
+                    self.addresses = Some((Instant::now(), sync::local_addresses()));
+                }
+                let hosts = self.addresses.as_ref().map(|x| x.1.clone()).unwrap_or_default();
+                let online = !hosts.is_empty();
+                let code = sync::Link { hosts, ..link.clone() }.code();
+                ui.horizontal_top(|ui| {
+                    if online {
+                        qr(ui, &code, 226.0);
+                        ui.add_space(12.0);
+                    }
+                    ui.vertical(|ui| {
+                        ui.label(bold("Этот компьютер главный", 16.0));
+                        if online {
+                            ui.label("1. Подключите телефон к той же сети Wi-Fi");
+                            ui.label("2. Откройте на нём Настройки > Общий список");
+                            ui.label("3. Нажмите «Сканировать код»");
+                            ui.label(muted("Если Windows спросит про доступ к сети, разрешите его. Код показывайте только своим: он открывает список"));
+                            if ui.button("Скопировать код").on_hover_text("Чтобы вставить его на другом компьютере").clicked() {
+                                ui.ctx().copy_text(code.clone());
+                            }
+                        } else {
+                            ui.label(RichText::new("Компьютер не подключён к локальной сети").color(SOON));
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                if devices.is_empty() {
+                    ui.label(muted("Пока никто не подключался"));
+                }
+                for x in devices {
+                    ui.label(format!("{}, {}", x.name, ago(x.seen)));
+                }
+                if ui.add(quiet("Отключить всех", BAD)).clicked() {
+                    action = Some(Do::Off);
+                }
+            }
+            net::State::Client { seen, error, .. } => {
+                match error {
+                    None => ui.label("Подключено к главному компьютеру"),
+                    Some(e) => ui.label(RichText::new(e).color(SOON)),
+                };
+                if *seen > 0 {
+                    ui.label(muted(format!("Последний обмен: {}", fmt_dt(*seen, now))));
+                }
+                if ui.add(quiet("Отключиться", BAD)).clicked() {
+                    action = Some(Do::Off);
+                }
+            }
+        }
+        drop(state);
+        match action {
+            Some(Do::Main) => shared.net.become_main(&shared),
+            Some(Do::Off) => shared.net.off(),
+            Some(Do::Join) => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.joining = Some(rx);
+                self.join_error = None;
+                let code = self.join_code.clone();
+                thread::spawn(move || tx.send(shared.net.connect(&shared, &code)));
+            }
+            None => {}
+        }
+    }
 
     fn write_off_dialog(&mut self, ctx: &egui::Context, d: &mut Data) {
         let Some(w) = &mut self.write_off else { return };
@@ -999,7 +1144,7 @@ impl App {
         let (text, action) = match &c {
             Confirm::DeleteAlarm(_) => ("Удалить этот будильник как ошибочный? Он не попадёт в отчёты.".to_string(), "Удалить"),
             Confirm::Reset => {
-                ("Удалить все будильники, отчёты, настройки и записи? Вернуть их будет нельзя.".into(), "Удалить всё")
+                ("Удалить все будильники, отчёты, настройки и записи на этом компьютере? Вернуть их будет нельзя. Синхронизация отключится.".into(), "Удалить всё")
             }
             Confirm::Import(n) => {
                 (format!("Заменить текущие данные данными из файла? Будильников в файле: {}.", n.alarms.len()), "Заменить")
@@ -1018,10 +1163,12 @@ impl App {
         if yes {
             match c {
                 Confirm::DeleteAlarm(id) => {
-                    d.alarms.retain(|a| a.id != id);
+                    d.delete(&id, now_ms());
                     self.after_removal(d);
                 }
                 Confirm::Reset => {
+                    // Иначе данные сразу вернулись бы с других устройств.
+                    self.shared.net.off();
                     *d = Data::default();
                     store::remove_recording(Kind::Expired);
                     store::remove_recording(Kind::Soon);
@@ -1211,6 +1358,26 @@ fn shot_drafts(ui: &mut Ui, shot: &mut Shot, language: &mut bool, manual: &mut b
 
 // ---------- элементы ----------
 
+/// QR-код тёмным на светлом, с полем вокруг: иначе камера его не узнаёт.
+fn qr(ui: &mut Ui, text: &str, size: f32) {
+    let Ok(code) = qrcode::QrCode::with_error_correction_level(text, qrcode::EcLevel::L) else { return };
+    let n = code.width();
+    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, 8.0, Color32::WHITE);
+    // Целый размер клетки в точках экрана, чтобы между клетками не было щелей.
+    let scale = ui.ctx().pixels_per_point();
+    let cell = (size * scale / (n + 8) as f32).floor().max(1.0) / scale;
+    let origin = rect.center() - vec2(cell, cell) * n as f32 / 2.0;
+    let origin = pos2((origin.x * scale).round() / scale, (origin.y * scale).round() / scale);
+    for (i, c) in code.to_colors().iter().enumerate() {
+        if *c == qrcode::Color::Dark {
+            let at = origin + vec2((i % n) as f32, (i / n) as f32) * cell;
+            p.rect_filled(Rect::from_min_size(at, vec2(cell, cell)), 0.0, Color32::BLACK);
+        }
+    }
+}
+
 fn bold(s: impl Into<String>, size: f32) -> RichText {
     RichText::new(s).font(FontId::new(size, FontFamily::Name("bold".into())))
 }
@@ -1337,7 +1504,8 @@ fn suggest(ui: &mut Ui, typed: &str, list: &[String]) -> Option<String> {
     chips(ui, &found, None).map(|i| found[i].to_string())
 }
 
-fn edit_list(ui: &mut Ui, list: &mut Vec<String>, new: &mut String, hint: &str) -> bool {
+/// Список с удалением и добавлением. Возвращает название и то, добавить его или убрать.
+fn edit_list(ui: &mut Ui, list: &[String], new: &mut String, hint: &str) -> Option<(String, bool)> {
     let mut remove = None;
     chip_row(ui, |ui| {
         ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
@@ -1354,20 +1522,15 @@ fn edit_list(ui: &mut Ui, list: &mut Vec<String>, new: &mut String, hint: &str) 
         }
     });
     ui.add_space(6.0);
-    let mut changed = remove.is_some();
-    if let Some(i) = remove {
-        list.remove(i);
-    }
+    let mut change = remove.map(|i: usize| (list[i].clone(), false));
     ui.horizontal(|ui| {
         let r = ui.add(field(new, hint).desired_width(260.0));
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         if (ui.button("Добавить").clicked() || enter) && !new.trim().is_empty() {
-            push_unique(list, new.trim());
-            new.clear();
-            changed = true;
+            change = Some((std::mem::take(new).trim().to_string(), true));
         }
     });
-    changed
+    change
 }
 
 /// Кнопка с датой и раскрывающийся календарь.

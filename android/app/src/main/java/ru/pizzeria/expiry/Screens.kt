@@ -1,9 +1,11 @@
 package ru.pizzeria.expiry
 
+import android.Manifest
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
 import android.speech.RecognizerIntent
@@ -39,7 +41,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -62,6 +67,7 @@ class Ui(val context: Context, private val say: (String) -> Unit) {
     fun change(op: String, vararg args: Pair<String, Any?>): Boolean = try {
         val r = Core.ask(op, *args)
         Alarms.refresh(context)
+        Sync.soon(context)
         if (r.has("text")) say(r.getString("text"))
         true
     } catch (e: CoreError) {
@@ -218,6 +224,7 @@ private fun Warnings(ui: Ui, view: JSONObject, settings: () -> Unit) {
         !allowed -> "Уведомления запрещены, о сроках можно не узнать" to {
             ui.context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, ui.context.packageName))
         }
+        view.getJSONObject("sync").getBoolean("lost") -> "Нет связи с главным компьютером, список может быть устаревшим" to settings
         !s.getBoolean("speak") && !s.getBoolean("soundOn") -> "Звук и голос выключены, будильники сработают молча" to settings
         else -> return
     }
@@ -400,10 +407,16 @@ private fun PhotoButtons(ui: Ui, photos: (List<Uri>) -> Unit) {
         FileProvider.getUriForFile(ui.context, "${ui.context.packageName}.files", f)
     }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { if (it) photos(listOf(target)) }
+    fun shoot() = try { camera.launch(target) } catch (_: android.content.ActivityNotFoundException) { ui.toast("На телефоне нет камеры") }
+    val allow = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        if (it) shoot() else ui.toast("Без доступа к камере снять не получится. Разрешите его в настройках телефона")
+    }
     val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { photos(it) }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Secondary("Фото", Modifier.weight(1f), R.drawable.ic_camera) {
-            try { camera.launch(target) } catch (_: android.content.ActivityNotFoundException) { ui.toast("На телефоне нет камеры") }
+            // Программа сканирует QR-коды, поэтому система требует доступ к камере и для обычного фото.
+            if (ContextCompat.checkSelfPermission(ui.context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) shoot()
+            else allow.launch(Manifest.permission.CAMERA)
         }
         Secondary("Из галереи", Modifier.weight(1f), R.drawable.ic_image) { gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
     }
@@ -612,6 +625,7 @@ private fun SettingsScreen(ui: Ui, view: JSONObject) {
 
     Page {
         Title("Настройки")
+        SyncPanel(ui, view.getJSONObject("sync"))
         Panel("Голос и звук") {
             if (russian == false) {
                 T("Русский голос не установлен, продукты не будут названы вслух", size = 15.sp, color = P.soon)
@@ -640,7 +654,7 @@ private fun SettingsScreen(ui: Ui, view: JSONObject) {
         Rules(s) { if (set(*it)) ui.toast("Правила сохранены") }
         ListEditor(ui, "Сырьё и продукты", "items", view.getJSONArray("items").strings(), "Добавить продукт")
         ListEditor(ui, "Места хранения", "locations", view.getJSONArray("locations").strings(), "Добавить место")
-        DataPanel(ui)
+        DataPanel(ui, view.getJSONObject("sync").getBoolean("on"))
         T("Версия ${BuildVersion.name(c)}", size = 14.sp, color = P.muted)
     }
 }
@@ -729,8 +743,50 @@ private fun ListEditor(ui: Ui, title: String, list: String, values: List<String>
     }
 }
 
+/** Подключение к главному компьютеру по QR-коду. */
 @Composable
-private fun DataPanel(ui: Ui) = Panel("Данные") {
+private fun SyncPanel(ui: Ui, sync: JSONObject) = Panel("Общий список") {
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var code by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    fun join(text: String) {
+        if (busy) return
+        busy = true
+        error = null
+        scope.launch {
+            error = Sync.run(ui.context, text)
+            busy = false
+            if (error == null) { code = ""; ui.toast("Список теперь общий") }
+        }
+    }
+    val scan = rememberLauncherForActivityResult(ScanContract()) { r -> r.contents?.let { join(it) } }
+    fun openScanner() = scan.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setBeepEnabled(false).setOrientationLocked(false).setPrompt("Наведите на код на экране компьютера"))
+
+    if (sync.getBoolean("on")) {
+        if (sync.isNull("error")) T("Подключено к главному компьютеру")
+        else T(sync.getString("error"), size = 15.sp, color = P.soon)
+        if (!sync.isNull("seen")) T("Последний обмен: ${sync.getString("seen")}", size = 14.sp, color = P.second)
+        T("Когда программа свёрнута, телефон проверяет список раз в 15 минут и перед каждым звонком", size = 14.sp, color = P.second)
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            if (!sync.isNull("error")) Secondary("Сканировать код", icon = R.drawable.ic_scan_qr_code) { openScanner() }
+            Quiet("Отключиться", color = P.bad) { Sync.off(ui.context) }
+        }
+    } else {
+        T("Будильники и отчёты станут общими для компьютера и телефонов в одной сети Wi-Fi. Спишете на одном, замолчат все", size = 15.sp, color = P.second)
+        T("На компьютере: Настройки > Общий список > Сделать этот компьютер главным", size = 15.sp)
+        Secondary(if (busy) "Подключаемся" else "Сканировать код", Modifier.fillMaxWidth(), R.drawable.ic_scan_qr_code, !busy) { openScanner() }
+        Caption("Или вставьте код текстом")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Field(code, { code = it }, "EXPIRY1", Modifier.weight(1f))
+            Secondary("Подключить", enabled = !busy && code.isNotBlank()) { join(code) }
+        }
+    }
+    error?.let { T(it, size = 15.sp, color = P.soon) }
+}
+
+@Composable
+private fun DataPanel(ui: Ui, synced: Boolean) = Panel("Данные") {
     var ask by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) try {
@@ -748,13 +804,13 @@ private fun DataPanel(ui: Ui) = Panel("Данные") {
             else { Alarms.refresh(ui.context); ui.toast(r.optString("text")) }
         } catch (e: Exception) { ui.toast(e.message ?: "Файл не открылся") }
     }
-    T("Хранятся только на этом телефоне. Файл подходит и для программы на компьютере", size = 14.sp, color = P.second)
+    T((if (synced) "" else "Хранятся только на этом телефоне. ") + "Файл подходит и для программы на компьютере", size = 14.sp, color = P.second)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Secondary("Экспорт", Modifier.weight(1f)) { export.launch("expiry-alarm-${date(System.currentTimeMillis(), "yyyy-MM-dd")}.json") }
         Secondary("Импорт", Modifier.weight(1f)) { import.launch(arrayOf("application/json", "image/png", "text/*", "application/octet-stream")) }
     }
     Quiet("Удалить все данные", color = P.bad) {
-        ask = "Удалить все будильники, отчёты, настройки и записи? Вернуть их будет нельзя" to {
+        ask = "Удалить все будильники, отчёты, настройки и записи на этом телефоне? Вернуть их будет нельзя. Общий список отключится" to {
             for (k in listOf("expired", "soon")) Sound.recording(ui.context, k).delete()
             ui.change("reset"); Unit
         }

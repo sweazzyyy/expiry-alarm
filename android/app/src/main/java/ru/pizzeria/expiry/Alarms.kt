@@ -46,5 +46,8 @@ class AlarmReceiver : BroadcastReceiver() {
 
 /** Перезагрузка, обновление программы и смена времени сбрасывают системные будильники. */
 class RestoreReceiver : BroadcastReceiver() {
-    override fun onReceive(c: Context, i: Intent) = Alarms.schedule(c)
+    override fun onReceive(c: Context, i: Intent) {
+        Alarms.schedule(c)
+        Sync.background(c)
+    }
 }

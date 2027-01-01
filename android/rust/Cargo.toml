@@ -1,6 +1,6 @@
 [package]
 name = "expiry-core"
-version = "2.5.0"
+version = "2.6.0"
 edition = "2021"
 description = "Логика «Будильника сроков» для Android: общий код с версией для Windows"
 
@@ -9,6 +9,9 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 ab_glyph = "0.2"
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+getrandom = "0.3"
+if-addrs = "0.13"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 jni = "0.21"
 png = "0.17"

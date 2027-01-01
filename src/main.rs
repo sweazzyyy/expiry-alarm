@@ -4,10 +4,12 @@ mod audio;
 mod chime;
 mod core;
 mod engine;
+mod net;
 mod photo;
 mod picture;
 mod platform;
 mod store;
+mod sync;
 mod ui;
 
 use eframe::egui;

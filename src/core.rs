@@ -85,6 +85,9 @@ pub struct Alarm {
     pub alarm_at: i64,
     #[serde(default)]
     pub created_at: i64,
+    /// Последнее изменение: по нему устройства решают, чья запись новее.
+    #[serde(default)]
+    pub updated_at: i64,
     #[serde(default)]
     pub status: Status,
     #[serde(default)]
@@ -129,6 +132,15 @@ pub struct Data {
     pub locations: Vec<String>,
     #[serde(default)]
     pub usage: BTreeMap<String, Usage>,
+    // Поля ниже нужны для синхронизации.
+    /// Удалённые будильники: id и время удаления.
+    #[serde(default)]
+    pub deleted: BTreeMap<String, i64>,
+    /// Изменения списков продуктов и мест.
+    #[serde(default)]
+    pub marks: BTreeMap<String, crate::sync::Mark>,
+    #[serde(default)]
+    pub rules_at: i64,
 }
 
 fn strings(list: &[&str]) -> Vec<String> {
@@ -171,6 +183,9 @@ impl Default for Data {
             items: default_items(),
             locations: default_locations(),
             usage: BTreeMap::new(),
+            deleted: BTreeMap::new(),
+            marks: BTreeMap::new(),
+            rules_at: 0,
         }
     }
 }
@@ -253,6 +268,7 @@ impl Data {
             expiry,
             alarm_at,
             created_at: now,
+            updated_at: now,
             warned: alarm_at - now <= self.settings.advance_min * MIN,
             ..Default::default()
         });
@@ -261,8 +277,8 @@ impl Data {
         if !location.is_empty() {
             u.loc = location.into();
         }
-        push_unique(&mut self.items, name);
-        push_unique(&mut self.locations, location);
+        self.set_item(name, true, now);
+        self.set_location(location, true, now);
         alarm_at
     }
 
@@ -283,18 +299,19 @@ impl Data {
             a.alarm_at = adjust_for_hours(&self.settings, a.expiry);
             a.warned = a.alarm_at - now <= self.settings.advance_min * MIN;
             a.fired_at = None;
-            push_unique(&mut self.items, &a.name);
-            push_unique(&mut self.locations, &a.location);
+            a.updated_at = now;
+            self.set_item(&a.name, true, now);
+            self.set_location(&a.location, true, now);
             self.alarms.push(a);
         }
         self.alarms.len() - before
     }
 
+    /// Номер случайный: списки с разных устройств сливаются, и совпадений быть не должно.
     fn new_id(&self, now: i64) -> String {
-        (0..)
-            .map(|i| format!("r{now:x}-{:x}-{i}", std::process::id()))
-            .find(|id| self.alarms.iter().all(|a| a.id != *id))
-            .unwrap()
+        let mut b = [0u8; 8];
+        let _ = getrandom::fill(&mut b);
+        format!("r{now:x}-{:016x}", u64::from_ne_bytes(b))
     }
 
     pub fn write_off(&mut self, id: &str, resolution: Resolution, amount: String, now: i64) {
@@ -303,6 +320,7 @@ impl Data {
             a.resolution = Some(resolution);
             a.resolved_at = Some(now);
             a.amount = amount;
+            a.updated_at = now.max(a.updated_at + 1);
         }
     }
 

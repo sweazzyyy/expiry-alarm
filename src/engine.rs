@@ -17,6 +17,7 @@ use std::{
 pub struct Shared {
     data: Mutex<Data>,
     pub audio: Audio,
+    pub net: crate::net::Net,
     pub muted_until: AtomicI64,
     pub save_failed: AtomicBool,
     pub ctx: OnceLock<eframe::egui::Context>,
@@ -77,11 +78,13 @@ pub fn start() -> Arc<Shared> {
     let shared = Arc::new(Shared {
         data: Mutex::new(data),
         audio: Audio::start(),
+        net: Default::default(),
         muted_until: AtomicI64::new(0),
         save_failed: AtomicBool::new(false),
         ctx: OnceLock::new(),
     });
     let _ = SHARED.set(shared.clone());
+    shared.net.start(&shared);
     let s = shared.clone();
     thread::spawn(move || {
         platform::keep_awake();

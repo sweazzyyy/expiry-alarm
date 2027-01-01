@@ -1,6 +1,6 @@
 [package]
 name = "expiry-alarm"
-version = "2.5.0"
+version = "2.6.0"
 edition = "2021"
 description = "Будильник сроков: контроль сроков годности с голосовыми напоминаниями"
 
@@ -10,6 +10,10 @@ path = "src/main.rs"
 
 [dependencies]
 ab_glyph = "0.2"
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+getrandom = "0.3"
+if-addrs = "0.13"
+qrcode = { version = "0.14", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11"] }
 png = "0.17"

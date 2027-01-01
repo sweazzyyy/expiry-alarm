@@ -138,6 +138,43 @@ class AppTest {
         tools.removeMonitor(monitor)
     }
 
+    /** Главный компьютер изображает процесс на самом сервере сборки: host_for_emulator в android/rust. */
+    @Test
+    fun sharedList() {
+        fun names() = Core.ask("view").run { list("expired") + list("days").flatMap { it.list("rows") } }.map { it.getString("name") }
+        fun until(seconds: Int, ready: () -> Boolean): Boolean {
+            val end = now + seconds * 1000
+            while (!ready() && now < end) Thread.sleep(250)
+            return ready()
+        }
+        val code = "EXPIRY1|ci|${"07".repeat(32)}|47315|10.0.2.2"
+        launch()
+        tap("Настройки")
+        shot("10-sync-off")
+        device.findObjects(By.clazz("android.widget.EditText")).first().text = code
+        tap("Подключить")
+        assertTrue("нет связи с компьютером", device.wait(Until.hasObject(By.text("Подключено к главному компьютеру")), 15_000))
+        shot("10-sync-on")
+        assertTrue("${names()}", "Бекон" in names())
+
+        // Звонит на свёрнутом телефоне, списывают на компьютере: телефон должен замолчать сам.
+        device.pressHome()
+        Thread.sleep(1500)
+        Core.ask("add", "name" to "Звонок", "location" to "Витрина", "at" to now + 2_000)
+        tools.runOnMainSync { Alarms.refresh(c) }
+        val manager = c.getSystemService(NotificationManager::class.java)
+        fun rings() = manager.activeNotifications.any { it.id == RingService.EXPIRED_ID }
+        assertTrue("не зазвонил", until(20) { rings() })
+        assertTrue("не замолчал после списания на компьютере", until(25) { !rings() })
+        val report = Core.ask("report", "offset" to 0).list("rows").first { it.getString("name") == "Звонок" }
+        assertEquals("Списано: 1 кг", report.getString("amount"))
+
+        // Чужой код не подходит, а отключение оставляет данные на месте.
+        tools.runOnMainSync { Sync.off(c) }
+        assertTrue(runBlocking { Sync.run(c, code.replace("07", "08")) }!!.contains("больше не действует"))
+        assertTrue("Бекон" in names())
+    }
+
     /** Программа свёрнута, срок наступает: должны появиться уведомление и звонок. */
     @Test
     fun alarmRingsInBackground() {

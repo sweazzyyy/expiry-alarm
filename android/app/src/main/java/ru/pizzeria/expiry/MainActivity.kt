@@ -32,6 +32,16 @@ class MainActivity : ComponentActivity() {
         take(i)
     }
 
+    override fun onStart() {
+        super.onStart()
+        Sync.watch(this)
+    }
+
+    override fun onStop() {
+        Sync.unwatch()
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         Alarms.schedule(this)
