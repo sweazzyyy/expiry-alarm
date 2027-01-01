@@ -1,11 +1,15 @@
 package ru.pizzeria.expiry
 
+import android.app.Activity
+import android.app.Instrumentation
 import android.app.NotificationManager
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.net.Uri
+import android.speech.RecognizerIntent
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -104,6 +108,27 @@ class AppTest {
         launch(Intent(c, MainActivity::class.java).setAction(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, labels()))
         assertTrue(device.wait(Until.hasObject(By.textStartsWith("Сверьте с фото")), 60_000))
         shot("6-photo")
+    }
+
+    /** Распознаватель подменён готовым ответом, остальной путь настоящий. */
+    @Test
+    fun voice() {
+        val said = arrayListOf("тест завтра в 14:00", "тесто пекарский стол завтра в 14:00 потом сыр моцареллу в холодильнике один через двое суток")
+        val answer = Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().putStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS, said))
+        val monitor = tools.addMonitor(IntentFilter(RecognizerIntent.ACTION_RECOGNIZE_SPEECH), answer, true)
+        launch()
+        shot("9-mic")
+        device.findObject(By.desc("Создать голосом")).click()
+        assertTrue(device.wait(Until.hasObject(By.text("Создать: 2")), 10_000))
+        assertEquals(1, monitor.hits)
+        shot("9-voice")
+        tap("Создать: 2")
+        Thread.sleep(1000)
+        val names = Core.ask("view").list("days").flatMap { it.list("rows") }.map { "${it.getString("name")}|${it.getString("meta")}" }
+        assertEquals(listOf("Тесто|Пекарский стол", "Сыр моцарелла|Холодильник 1"), names)
+        tap("Создать")
+        shot("9-create")
+        tools.removeMonitor(monitor)
     }
 
     /** Программа свёрнута, срок наступает: должны появиться уведомление и звонок. */

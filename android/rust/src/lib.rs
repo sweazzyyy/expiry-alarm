@@ -12,6 +12,7 @@ mod core;
 mod photo;
 #[path = "../../../src/picture.rs"]
 mod picture;
+mod speech;
 
 mod ui {
     /// Шрифты для картинки со списком.
@@ -211,14 +212,19 @@ fn run(s: &mut State, op: &str, v: &Value) -> Res {
             };
             return Ok(json!({ "text": line, "warn": warn }));
         }
-        "photo" => {
-            let lines: Vec<photo::Line> = serde_json::from_value(v["lines"].clone()).map_err(|e| e.to_string())?;
+        "photo" | "speech" => {
             let known = photo::Known {
                 items: &d.items,
                 locations: &d.locations,
                 default_time: parse_time(&d.settings.close).unwrap_or_default(),
                 now: chrono::Local::now().naive_local(),
             };
+            if op == "speech" {
+                let phrases: Vec<String> = serde_json::from_value(v["phrases"].clone()).map_err(|e| e.to_string())?;
+                let (phrase, drafts) = speech::best(&phrases, &known);
+                return Ok(json!({ "phrase": phrase, "drafts": drafts }));
+            }
+            let lines: Vec<photo::Line> = serde_json::from_value(v["lines"].clone()).map_err(|e| e.to_string())?;
             return Ok(json!({ "drafts": photo::parse(&lines, &known) }));
         }
         "picture" => {

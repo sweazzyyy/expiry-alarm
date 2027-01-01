@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import android.speech.RecognizerIntent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -51,7 +52,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-enum class Screen { List, Reports, Settings, Create, Photo }
+enum class Screen { List, Reports, Settings, Create, Photo, Voice }
 
 /** Общие для экранов вещи: сообщения внизу и безопасный вызов логики. */
 class Ui(val context: Context, private val say: (String) -> Unit) {
@@ -110,12 +111,17 @@ fun Root(shared: MutableState<Uri?>) {
             }
         },
         floatingActionButton = {
-            if (screen == Screen.List) ExtendedFloatingActionButton(
-                onClick = { screen = Screen.Create }, containerColor = P.accent, contentColor = androidx.compose.ui.graphics.Color.White, shape = RoundedCornerShape(14.dp),
-            ) {
-                Icon1(R.drawable.ic_plus, null, androidx.compose.ui.graphics.Color.White)
-                Spacer(Modifier.width(8.dp))
-                T("Создать", bold = true, color = androidx.compose.ui.graphics.Color.White)
+            if (screen == Screen.List) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                FloatingActionButton({ screen = Screen.Voice }, containerColor = P.paper, contentColor = P.ink, shape = RoundedCornerShape(14.dp)) {
+                    Icon1(R.drawable.ic_mic, "Создать голосом", P.ink)
+                }
+                ExtendedFloatingActionButton(
+                    onClick = { screen = Screen.Create }, containerColor = P.accent, contentColor = androidx.compose.ui.graphics.Color.White, shape = RoundedCornerShape(14.dp),
+                ) {
+                    Icon1(R.drawable.ic_plus, null, androidx.compose.ui.graphics.Color.White)
+                    Spacer(Modifier.width(8.dp))
+                    T("Создать", bold = true, color = androidx.compose.ui.graphics.Color.White)
+                }
             }
         },
     ) { pad ->
@@ -124,7 +130,8 @@ fun Root(shared: MutableState<Uri?>) {
                 Screen.List -> ListScreen(ui, view, query, { query = it }) { screen = Screen.Settings }
                 Screen.Reports -> ReportsScreen(ui, version)
                 Screen.Settings -> SettingsScreen(ui, view)
-                Screen.Create -> CreateScreen(ui, view, ::openPhotos) { screen = Screen.List }
+                Screen.Create -> CreateScreen(ui, view, { screen = Screen.Voice }, ::openPhotos) { screen = Screen.List }
+                Screen.Voice -> VoiceScreen(ui) { screen = Screen.List }
                 Screen.Photo -> PhotoScreen(ui, photos, { screen = Screen.Create }) { screen = Screen.List }
             }
         }
@@ -320,7 +327,7 @@ private fun share(c: Context, f: File, asFile: Boolean) {
 private fun date(ms: Long, format: String): String = SimpleDateFormat(format, Locale.forLanguageTag("ru")).format(Date(ms))
 
 @Composable
-private fun CreateScreen(ui: Ui, view: JSONObject, photos: (List<Uri>) -> Unit, done: () -> Unit) {
+private fun CreateScreen(ui: Ui, view: JSONObject, voice: () -> Unit, photos: (List<Uri>) -> Unit, done: () -> Unit) {
     var name by remember { mutableStateOf("") }
     var place by remember { mutableStateOf("") }
     var comment by remember { mutableStateOf("") }
@@ -338,6 +345,13 @@ private fun CreateScreen(ui: Ui, view: JSONObject, photos: (List<Uri>) -> Unit, 
 
     Page {
         Title("Новый будильник", done)
+        Button(
+            voice, Modifier.fillMaxWidth().heightIn(min = 56.dp), shape = RoundedCornerShape(10.dp), colors = ButtonDefaults.buttonColors(P.paper, P.ink),
+        ) {
+            Icon1(R.drawable.ic_mic, null, P.ink)
+            Spacer(Modifier.width(10.dp))
+            T("Сказать голосом", bold = true, color = P.ink)
+        }
         PhotoButtons(ui, photos)
         Panel {
             Caption("Название")
@@ -388,10 +402,67 @@ private fun PhotoButtons(ui: Ui, photos: (List<Uri>) -> Unit) {
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { if (it) photos(listOf(target)) }
     val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { photos(it) }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Secondary("Снять", Modifier.weight(1f), R.drawable.ic_camera) {
+        Secondary("Фото", Modifier.weight(1f), R.drawable.ic_camera) {
             try { camera.launch(target) } catch (_: android.content.ActivityNotFoundException) { ui.toast("На телефоне нет камеры") }
         }
         Secondary("Из галереи", Modifier.weight(1f), R.drawable.ic_image) { gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+    }
+}
+
+// ---------- голос ----------
+
+@Composable
+private fun VoiceScreen(ui: Ui, done: () -> Unit) {
+    val drafts = remember { mutableStateListOf<JSONObject>() }
+    var phrase by remember { mutableStateOf("") }
+    // Черновики до этого номера получены из прошлых фраз, правка текста их не трогает.
+    var base by remember { mutableIntStateOf(0) }
+
+    fun understand(phrases: List<String>, edited: Boolean) {
+        if (!edited) base = drafts.size
+        while (drafts.size > base) drafts.removeAt(drafts.lastIndex)
+        val r = Core.ask("speech", "phrases" to JSONArray(phrases))
+        if (!edited) phrase = r.getString("phrase")
+        drafts += r.list("drafts")
+    }
+
+    val recognizer = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val said = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.filter { it.isNotBlank() }.orEmpty()
+        if (said.isNotEmpty()) understand(said, false)
+    }
+    fun listen() {
+        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
+            .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+            .putExtra(RecognizerIntent.EXTRA_PROMPT, "Продукт, место, срок")
+        try { recognizer.launch(i) } catch (_: android.content.ActivityNotFoundException) { ui.toast("Распознавания речи нет: продиктуйте фразу с клавиатуры") }
+    }
+    LaunchedEffect(Unit) { listen() }
+
+    Page {
+        Title("Голосом", done)
+        Panel {
+            Caption("Вы сказали")
+            Field(phrase, { phrase = it; understand(listOf(it), true) }, "Тесто, пекарский стол, завтра в 14:00")
+            if (phrase.isBlank()) {
+                T("Назовите продукт, место и срок. Можно несколько продуктов подряд", size = 15.sp, color = P.second)
+                T("«Сыр, холодильник один, через двое суток»\n«Тесто завтра в два часа дня, потом курица послезавтра в десять утра»", size = 15.sp, color = P.second)
+            }
+            Secondary(if (drafts.isEmpty()) "Сказать" else "Сказать ещё", Modifier.fillMaxWidth(), R.drawable.ic_mic) { listen() }
+        }
+        if (drafts.isNotEmpty()) {
+            Panel {
+                drafts.forEachIndexed { i, d ->
+                    if (i > 0) HorizontalDivider(color = P.line)
+                    DraftEditor(d, "Срок не назван, впишите дату и время") { key, value -> drafts[i] = JSONObject(d.toString()).put(key, value) }
+                }
+            }
+            val n = drafts.count { it.getBoolean("on") }
+            Primary(if (n == 0) "Выберите будильники" else "Создать: $n", Modifier.fillMaxWidth(), n > 0) {
+                if (ui.change("add_drafts", "drafts" to JSONArray(drafts.toList()))) done()
+            }
+        }
     }
 }
 
@@ -448,7 +519,7 @@ private fun PhotoScreen(ui: Ui, photos: List<Uri>, manual: () -> Unit, done: () 
             }
             s.drafts.forEachIndexed { i, d ->
                 if (i > 0) HorizontalDivider(color = P.line)
-                DraftEditor(d) { key, value -> s.drafts[i] = JSONObject(d.toString()).put(key, value) }
+                DraftEditor(d, "Впишите дату и время с фото") { key, value -> s.drafts[i] = JSONObject(d.toString()).put(key, value) }
             }
         }
         val all = shots.flatMap { it.drafts }
@@ -460,7 +531,7 @@ private fun PhotoScreen(ui: Ui, photos: List<Uri>, manual: () -> Unit, done: () 
 }
 
 @Composable
-private fun DraftEditor(d: JSONObject, set: (String, Any) -> Unit) {
+private fun DraftEditor(d: JSONObject, missing: String, set: (String, Any) -> Unit) {
     val on = d.getBoolean("on")
     val digits = KeyboardOptions(keyboardType = KeyboardType.Phone)
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -472,7 +543,7 @@ private fun DraftEditor(d: JSONObject, set: (String, Any) -> Unit) {
         Field(d.getString("time"), { set("time", it) }, "ЧЧ:ММ", Modifier.weight(1f), on, digits)
     }
     Field(d.getString("location"), { set("location", it) }, "Место хранения", enabled = on)
-    val note = if (d.getString("date").isBlank() || d.getString("time").isBlank()) "Впишите дату и время с фото" else d.getString("note")
+    val note = if (d.getString("date").isBlank() || d.getString("time").isBlank()) missing else d.getString("note")
     if (on && note.isNotEmpty()) T(note, size = 14.sp, color = P.soon)
 }
 

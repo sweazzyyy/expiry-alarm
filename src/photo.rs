@@ -66,7 +66,7 @@ pub fn parse_date(s: &str, today: NaiveDate) -> Option<NaiveDate> {
     }
 }
 
-fn make_date(d: u32, m: u32, y: Option<i32>, today: NaiveDate) -> Option<NaiveDate> {
+pub fn make_date(d: u32, m: u32, y: Option<i32>, today: NaiveDate) -> Option<NaiveDate> {
     if let Some(y) = y {
         return NaiveDate::from_ymd_opt(if y < 100 { 2000 + y } else { y }, m, d);
     }
@@ -408,7 +408,7 @@ fn similarity(a: &str, b: &str) -> f32 {
 }
 
 /// Ближайшее известное название. Номера должны совпасть: «Холодильник 3» не превращаем в «Холодильник 1».
-fn closest<'a>(text: &str, list: &'a [String]) -> Option<&'a String> {
+pub fn closest<'a>(text: &str, list: &'a [String]) -> Option<&'a String> {
     let t = plain(text);
     list.iter()
         .filter(|x| digits(x) == digits(&t))
@@ -478,7 +478,7 @@ fn name_part(text: &str, list: &[Stamp]) -> String {
     }
 }
 
-fn tidy(name: &str, items: &[String]) -> String {
+pub fn tidy(name: &str, items: &[String]) -> String {
     if let Some(x) = closest(name, items) {
         return x.clone();
     }
@@ -571,7 +571,7 @@ pub fn parse(lines: &[Line], k: &Known) -> Vec<Draft> {
     unique
 }
 
-fn draft(name: &str, location: Option<String>, at: NaiveDateTime, mut note: String, k: &Known) -> Draft {
+pub fn draft(name: &str, location: Option<String>, at: NaiveDateTime, mut note: String, k: &Known) -> Draft {
     let mut say = |s: &str| {
         if !note.is_empty() {
             note += ", ";
@@ -599,7 +599,7 @@ fn draft(name: &str, location: Option<String>, at: NaiveDateTime, mut note: Stri
 }
 
 /// Продукт виден, а срок нет: не теряем его молча, а просим дописать.
-fn blank_draft(name: &str, location: Option<String>, k: &Known) -> Draft {
+pub fn blank_draft(name: &str, location: Option<String>, k: &Known) -> Draft {
     Draft {
         on: true,
         name: if name.is_empty() { String::new() } else { tidy(name, k.items) },
