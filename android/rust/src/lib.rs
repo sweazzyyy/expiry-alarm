@@ -74,7 +74,7 @@ impl Wire {
 
 fn sync_status(now: i64) -> Value {
     let guard = lock(&WIRE);
-    let Some(w) = guard.as_ref().filter(|w| w.link.is_some()) else { return json!({ "on": false }) };
+    let Some(w) = guard.as_ref().filter(|w| w.link.is_some()) else { return json!({ "on": false, "lost": false }) };
     json!({
         "on": true,
         "error": w.error,
@@ -596,7 +596,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         assert!(call(r#"{"op":"sync"}"#).contains("не отвечает"));
         ok(json!({ "op": "sync_off" }));
-        assert_eq!(ok(json!({ "op": "view" }))["sync"]["on"], false);
+        assert_eq!(ok(json!({ "op": "view" }))["sync"], json!({ "on": false, "lost": false }));
         assert!(!dir.join("sync.json").exists());
 
         assert!(call(r#"{"op":"zzz"}"#).contains("error") && call("мусор").contains("error"));
